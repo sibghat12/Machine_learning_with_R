@@ -97,7 +97,7 @@ if(length(number_of_columns) <= 6){
 }
 
 # Categorical distributions
-for(catc in cat_cols){
+for(catc in number_of_columns){
   p <- ggplot(df, aes_string(x = catc)) +
     geom_bar() +
     ggtitle(paste('Count of', catc)) +
@@ -119,13 +119,17 @@ cleanned_data <- uncleaned_data %>% rename_all(~str_replace_all(tolower(.), '\\s
 cleanned_data <- cleanned_data %>% mutate(pass = ifelse(average_score >= 50, 'pass', 'fail'))
 
 
+
+
 # NOTE ..................... Modeling - Regression (predict Average Score)...........
 # Partition dataset into training and testing
 # 80% for training , 20% for testing
 set.seed(42)
-train_index <- createDataPartition(df_model$average, p = 0.8, list = FALSE)
-train_data <- df_model[train_index,]
-test_data <- df_model[-train_index,]
+train_index <- createDataPartition(cleanned_data$average, p = 0.8, list = FALSE)
+train_data <- cleanned_data[train_index,]
+test_data <- cleanned_data[-train_index,]
+
+
 
 # Feature set
 predictors <- c(
@@ -151,7 +155,110 @@ fitControl <- trainControl(
   classProbs = TRUE
 )
 
-# NOTE ........... Training Model ..............
+# NOTE..............Hyperparameter tuning ...............
+#.........Grid search .............
+grid <- expand.grid(mtry = c(2, 3, 4, 5))
+
+set.seed(42)
+rf_grid <- train(
+  pass ~ .,
+  data = train_data,
+  method = "rf",
+  trControl = fitControl,
+  tuneGrid = grid,
+  ntree = 500,
+  metric = "ROC"
+)
+time_grid <- toc()
+
+best_mtry_grid <- rf_grid$bestTune$mtry
+pred_grid <- predict(rf_grid, test_data, type = "prob")[, "pass"]
+auc_grid <- pROC::auc(pROC::roc(test_data$pass, pred_grid))
+
+# ................. Random search ...................
+
+random_grid <- data.frame(mtry = sample(1:5, 15, replace = TRUE))
+
+set.seed(42)
+rf_random <- train(
+  pass ~ .,
+  data = train_data,
+  method = "rf",
+  trControl = fitControl,
+  tuneGrid = random_grid,
+  ntree = 500,
+  metric = "ROC"
+)
+time_random <- toc()
+
+best_mtry_random <- rf_random$bestTune$mtry
+pred_random <- predict(rf_random, test_data, type = "prob")[, "pass"]
+auc_random <- pROC::auc(pROC::roc(test_data$pass, pred_random))
+
+# ..................Bayesian Optimization...................
+rf_bayes_objective <- function(mtry) {
+  mtry <- round(mtry) 
+  set.seed(42)
+  model <- train(
+    pass ~ .,
+    data = train_data,
+    method = "rf",
+    trControl = trainControl(method = "cv", number = 5, classProbs = TRUE, summaryFunction = twoClassSummary),
+    tuneGrid = data.frame(mtry = mtry),
+    ntree = 500,
+    metric = "ROC"
+  )
+  list(Score = model$results$ROC, Pred = 0)
+}
+
+tic("Bayesian Optimization")
+bayes_opt <- BayesianOptimization(
+  FUN = rf_bayes_objective,
+  bounds = list(mtry = c(1L, 5L)),
+  init_points = 5,
+  n_iter = 10,
+  acq = "ei",
+  kappa = 2.576,
+  eps = 0.0,
+  verbose = TRUE
+)
+time_bayes <- toc()
+
+best_mtry_bayes <- round(bayes_opt$Best_Par["mtry"])
+
+
+
+# Train final model with best Bayesian mtry
+set.seed(42)
+rf_bayes_final <- train(
+  pass ~ .,
+  data = train_data,
+  method = "rf",
+  trControl = fitControl,
+  tuneGrid = data.frame(mtry = best_mtry_bayes),
+  ntree = 500,
+  metric = "ROC"
+)
+
+pred_bayes <- predict(rf_bayes_final, test_data, type = "prob")[, "pass"]
+auc_bayes <- pROC::auc(pROC::roc(test_data$pass, pred_bayes))
+
+# ................Compare tuning models...............
+comparison <- tibble(
+  Method = c("Grid Search", "Random Search", "Bayesian Optimization"),
+  Best_mtry = c(best_mtry_grid, best_mtry_random, best_mtry_bayes),
+  Test_AUC = round(c(auc_grid, auc_random, auc_bayes), 4),
+  Models_Trained = c(nrow(rf_grid$results), nrow(rf_random$results), bayes_opt$History %>% nrow()),
+  Tuning_Time_sec = round(c(
+    as.numeric(time_grid$toc - time_grid$tic),
+    as.numeric(time_random$toc - time_random$tic),
+    as.numeric(time_bayes$toc - time_bayes$tic)
+  ), 2)
+) %>% arrange(desc(Test_AUC))
+
+print(comparison)
+
+# NOTE ........... Training Machine learning Model ..............
 
 # Using logistic Regression 
 log_fit <- train(
@@ -225,5 +332,11 @@ print(results_extended)
 
 # write resukts into a new file
 write_csv(results_extended, "/Users/Duncan/Downloads/model_metrics.csv")
+
+varImpPlot(rf_fit$finalModel, main = "", cex = 0.9)
+# Save exactly like this:
+png("varimp_plot.png", width = 800, height = 600, res = 300)
+varImpPlot(rf_fit$finalModel, main = "Variable Importance (Random Forest)")
+dev.off()
 
 
