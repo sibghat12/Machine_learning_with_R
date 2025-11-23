@@ -289,9 +289,41 @@ xgb_fit <- train(
   metric = "ROC"
 )
 
+
+# KNN 
+knn_fit <- train(
+  pass ~ .,
+  data = train_data,
+  method = "knn",
+  trControl = fitControl,
+  metric = "ROC",
+  tuneLength = 10
+)
+
+# SVM (Support Vector Machine)
+svm_fit <- train(
+  pass ~ .,
+  data = train_data,
+  method = "svmRadial",
+  trControl = fitControl,
+  metric = "ROC",
+  tuneLength = 10
+)
+
+
+
+
 # NOTE .................... Model Evaluation .....................
 
-models <- list(Logistic = log_fit, RandomForest = rf_fit, XGBoost = xgb_fit)
+models <- list(
+  Logistic = log_fit,
+  RandomForest = rf_fit,
+  XGBoost = xgb_fit,
+  KNN = knn_fit,
+  SVM = svm_fit
+)
+
+
 
 results_extended <- map_df(models, function(m) {
   
